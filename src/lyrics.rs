@@ -173,8 +173,9 @@ async fn ask_musixmatch(
                 .filter(|token| !token.is_empty() && *token != "UpgradeRequired")
                 .context("Musixmatch gave no token")?
                 .to_string();
-            std::fs::create_dir_all(cache_dir)?;
-            std::fs::write(&token_path, &token)?;
+            // Unsaved, the token still serves this lookup.
+            let _ = std::fs::create_dir_all(cache_dir)
+                .and_then(|()| std::fs::write(&token_path, &token));
             token
         }
     };
@@ -196,12 +197,27 @@ async fn ask_musixmatch(
         }
         anyhow::bail!("Musixmatch answered {header}");
     }
-    let calls = &answer["body"]["macro_calls"];
-    Ok(
-        calls["track.richsync.get"]["message"]["body"]["richsync"]["richsync_body"]
-            .as_str()
-            .and_then(parse_richsync),
-    )
+    read_richsync(&answer["body"]["macro_calls"])
+}
+
+/// `None` only when Musixmatch says it has no word timing, as that answer is
+/// cached; any reply that does not say so is an error, asked again next time.
+fn read_richsync(calls: &serde_json::Value) -> Result<Option<Lyrics>> {
+    let richsync = &calls["track.richsync.get"]["message"];
+    if richsync["header"]["status_code"] == 404
+        || calls["matcher.track.get"]["message"]["header"]["status_code"] == 404
+    {
+        return Ok(None);
+    }
+    let found = &richsync["body"]["richsync"];
+    if found["restricted"] == 1 {
+        return Ok(None);
+    }
+    found["richsync_body"]
+        .as_str()
+        .and_then(parse_richsync)
+        .map(Some)
+        .context("unexpected answer from Musixmatch")
 }
 
 async fn call_musixmatch(
@@ -1037,6 +1053,21 @@ mod tests {
         let words = [(1000, 0), (1500, 3)].map(|(at_ms, start)| Word { at_ms, start });
         assert_eq!(line.words, words);
         assert_eq!(parse_richsync("[]"), None);
+    }
+
+    #[test]
+    fn only_a_said_absence_of_richsync_is_none() {
+        let reply = |message: serde_json::Value| {
+            read_richsync(&serde_json::json!({ "track.richsync.get": { "message": message } }))
+        };
+        let absent = serde_json::json!({ "header": { "status_code": 404 } });
+        assert_eq!(reply(absent).unwrap(), None);
+        let unreadable = serde_json::json!({
+            "header": { "status_code": 200 },
+            "body": { "richsync": { "richsync_body": "?" } }
+        });
+        assert!(reply(unreadable).is_err());
+        assert!(read_richsync(&serde_json::Value::Null).is_err());
     }
 
     /// A local LRCLIB that gives each request, in turn, one of `answers`.
