@@ -1,0 +1,18 @@
+name: Fork build
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/linux-build
+        with:
+          target: x86_64-unknown-linux-gnu
+          name: spotifast-musixmatch
+      - run: cargo test --locked --lib lyrics
+      - uses: actions/upload-artifact@v7
+        with:
+          name: spotifast-musixmatch
+          path: dist/*.tar.gz
+          if-no-files-found: error
